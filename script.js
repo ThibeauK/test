@@ -3,19 +3,26 @@
 const CONFIG = {
   mailTo: "nathalie@dscleaning.be",
 
+  // Echt verzenden zonder eigen back-end (optioneel):
+  // maak een gratis account bij Web3Forms (web3forms.com) of Formspree en vul in:
+  //   Web3Forms: formEndpoint "https://api.web3forms.com/submit" + formAccessKey "jouw-key"
+  //   Formspree: formEndpoint "https://formspree.io/f/xxxxxxx"   (formAccessKey leeg laten)
+  // Blijft formEndpoint leeg, dan opent de site het e-mailprogramma (mailto:) van de bezoeker.
   formEndpoint: "",
   formAccessKey: "",
 
   jsonCategorie: "json/categorie.json",
   jsonProducten: "json/producten.json",
   placeholderAfbeelding: "images/producten/DIP.jpg",
+  mapCategorieen: "images/categorie/",   
 
   uitgelichtMax: 4,            
   perPagina: 48,               
   minSecondenFormulier: 3,     
-  maxMailtoLengte: 1900,       
+  maxMailtoLengte: 1900,      
 };
 
+/* ---------- 2. Hulpfuncties ---------------------------------------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (t) =>
@@ -30,6 +37,7 @@ async function haalJSON(pad) {
   return res.json();
 }
 
+// localStorage/sessionStorage kunnen geblokkeerd zijn -> val terug op geheugen
 const Opslag = {
   geheugen: {},
   lees(soort, sleutel) {
@@ -96,7 +104,7 @@ const Factuur = {
 let zetZijbalkOpen = () => {};
 function voegToeAanFactuur(product, aantal = 1) {
   Factuur.voegToe(product, aantal);
-  toast(`${klem(aantal)}× ${product.naam} toegevoegd aan je factuur`);
+  toast(`${klem(aantal)}× ${product.naam} toegevoegd aan je offerte`);
   if (window.innerWidth > 650) zetZijbalkOpen(true);
 }
 
@@ -114,12 +122,11 @@ function koppelAantalKnoppen(container, rijSelector) {
   });
 }
 
-
 function zijbalkItemHTML(i) {
   return `
     <div class="factuur-product" data-id="${esc(i.id)}">
       <div class="factuur-product-aantal">x${i.aantal}</div>
-      <img src="${esc(i.afbeelding || CONFIG.placeholderAfbeelding)}" alt="">
+      <img src="${imgSrc(i.afbeelding)}" alt="">
       <div class="factuur-product-bio">
         <div>
           <div class="factuur-product-naam">${esc(i.naam)}</div>
@@ -141,7 +148,7 @@ function bouwZijbalk() {
     <div id="factuur-prompt" class="ingeklapt">
       <div id="factuur-knop">
         <div id="close" class="factuur-knop">
-          <a href="#" id="factuur-toggle" aria-label="Factuur tonen of verbergen">←</a>
+          <a href="#" id="factuur-toggle" aria-label="offerte tonen of verbergen">←</a>
           <span id="factuur-badge"></span>
         </div>
       </div>
@@ -153,7 +160,7 @@ function bouwZijbalk() {
             <h1 id="totaal">0</h1>
           </div>
           <div id="factuur-knop-finaal">
-            <a href="factuur.html" id="factuur-pag">Naar Factuur</a>
+            <a href="factuur.html" id="factuur-pag">Naar Offerte</a>
             <a href="#" id="verstuur-fac">Verzenden</a>
           </div>
         </div>
@@ -180,7 +187,7 @@ function bouwZijbalk() {
     const totaal = Factuur.totaal();
     $("#factuur-producten").innerHTML = lijst.length
       ? lijst.map(zijbalkItemHTML).join("")
-      : `<p class="factuur-leeg">Je factuur is nog leeg.<br>Voeg producten toe om te starten.</p>`;
+      : `<p class="factuur-leeg">Je offerte is nog leeg.<br>Voeg producten toe om te starten.</p>`;
     $("#totaal").textContent = `${totaal} ${totaal === 1 ? "stuk" : "stuks"}`;
     const badge = $("#factuur-badge");
     badge.textContent = totaal;
@@ -199,6 +206,7 @@ function bouwZijbalk() {
   });
 }
 
+
 function initMenu() {
   const knop = $("#menu-toggle");
   const nav = $("header nav");
@@ -208,7 +216,7 @@ function initMenu() {
     nav.classList.toggle("open", open);
     knop.setAttribute("aria-expanded", String(open));
     knop.setAttribute("aria-label", open ? "Menu sluiten" : "Menu openen");
-    knop.textContent = open ? "✕" : "☰";
+    knop.textContent = open ? "x" : "☰";
     document.body.classList.toggle("geen-scroll", open);
   };
   knop.addEventListener("click", () => zet(!nav.classList.contains("open")));
@@ -252,30 +260,29 @@ function initNavHistory() {
     .join("");
 }
 
-
-const afbeeldingVan = (p) => esc(p.afbeelding || CONFIG.placeholderAfbeelding);
-
+/* ---------- 7. Producten ------------------------------------------------- */
+// encodeURI zorgt dat bestandsnamen met spaties of komma's werken
+const imgSrc = (pad) => esc(encodeURI(pad || CONFIG.placeholderAfbeelding));
+const afbeeldingVan = (p) => imgSrc(p.afbeelding);
 
 async function initUitgelicht() {
   const grid = $("#adv-producten");
   if (!grid) return;
   let producten;
   try {
-    producten = (await haalJSON(CONFIG.jsonProducten)).filter((p) => p.actie).slice(0, CONFIG.uitgelichtMax);
+    producten = (await haalJSON(CONFIG.jsonProducten)).filter((p) => (p.categorieen || []).includes("outlet")).slice(0, CONFIG.uitgelichtMax);
   } catch {
     grid.innerHTML = `<p class="form-status fout">Producten konden niet geladen worden.</p>`;
     return;
   }
   grid.innerHTML = producten.map((p) => `
-    <div class="adv-product" role="button" tabindex="0" data-id="${esc(p.id)}" aria-label="Voeg ${esc(p.naam)} toe aan je factuur">
+    <div class="adv-product" role="button" tabindex="0" data-id="${esc(p.id)}" aria-label="Voeg ${esc(p.naam)} toe aan je offerte>
       <img class="adv-product-img" src="${afbeeldingVan(p)}" alt="${esc(p.naam)}">
       <div class="adv-product-bio">
-      <div class="adv-product-np">
         <p class="adv-product-naam">${esc(p.naam)}</p>
-        <p class="adv-product-prijs">${euro(p.actie.prijs)}</p>
-     </div>
-        <p class="adv-product-voegtoe">+ Voeg toe aan factuur</p>
-    </div>
+        ${p.actie ? `<p class="adv-product-prijs">${euro(p.actie.prijs)}</p>` : ""}
+        <p class="adv-product-voegtoe">+ Voeg toe aan offerte</p>
+      </div>
     </div>`).join("");
 
   const voegToe = (kaart) => {
@@ -298,14 +305,16 @@ async function initProducten() {
   try {
     [categorieen, producten] = await Promise.all([haalJSON(CONFIG.jsonCategorie), haalJSON(CONFIG.jsonProducten)]);
   } catch {
+    grid.hidden = false;
     grid.innerHTML = `<p class="form-status fout">De producten konden niet geladen worden. Open de site via een lokale server (bv. "Live Server" in VS Code) en controleer of json/categorie.json en json/producten.json bestaan.</p>`;
     return;
   }
 
   const params = new URLSearchParams(location.search);
-  const huidig = (params.get("c") || "").replace(/^\/+|\/+$/g, "");
+  const gevraagd = (params.get("c") || "").replace(/^\/+|\/+$/g, "");
   let zoekTekst = params.get("q") || "";
   let getoond = CONFIG.perPagina;
+
 
   const perPad = {};
   (function loop(nodes, ouder) {
@@ -316,54 +325,58 @@ async function initProducten() {
     });
   })(categorieen, "");
 
-  const inCategorie = (p, pad) => {
-    if (!pad) return true;
-    if (pad === "lopende-acties") return !!p.actie;
-    return (p.categorieen || []).some((c) => c === pad || c.startsWith(pad + "/"));
-  };
+  const node = perPad[gevraagd] || null;              
+  const pad = node ? gevraagd : "";
+  const kinderen = node ? node.children || [] : categorieen;
+  const niveau = !node ? "top" : kinderen.length ? "sub" : "producten";
 
+  const inCategorie = (p, cat) =>
+    !cat || (p.categorieen || []).some((c) => c === cat || c.startsWith(cat + "/"));
   const tellers = {};
-  const aantalIn = (pad) => (tellers[pad] ??= producten.filter((p) => inCategorie(p, pad)).length);
+  const aantalIn = (cat) => (tellers[cat] ??= producten.filter((p) => inCategorie(p, cat)).length);
 
-  function boomHTML(nodes, ouder) {
-    return `<ul>${nodes.map((n) => {
-      const pad = ouder ? `${ouder}/${n.id}` : n.id;
-      const actief = huidig === pad;
-      const open = huidig.startsWith(pad + "/");
-      const kinderen = (n.children || []).length && (actief || open) ? boomHTML(n.children, pad) : "";
-      return `<li class="${actief ? "actief" : ""}${open ? " open" : ""}">
-        <a href="producten.html?c=${pad}">${esc(n.name)} <span class="aantal">${aantalIn(pad)}</span></a>${kinderen}</li>`;
-    }).join("")}</ul>`;
-  }
+  $("#cat-tegels").innerHTML = categorieen.map((n) => `
+    <a class="cat-tegel" href="producten.html?c=${n.id}">
+      <img src="${imgSrc(n.afbeelding ? CONFIG.mapCategorieen + n.afbeelding : "")}" alt="${esc(n.name)}" loading="lazy">
+      <p class="caption">${esc(n.name)}</p>
+    </a>`).join("");
 
-  $("#cat-lijst").innerHTML =
-    `<ul><li class="${huidig ? "" : "actief"}"><a href="producten.html">Alle producten <span class="aantal">${producten.length}</span></a></li></ul>` +
-    boomHTML(categorieen, "");
+  $("#sub-lijst").innerHTML = (node ? kinderen : []).map((k) => {
+    const kpad = `${pad}/${k.id}`;
+    return `<li><a href="producten.html?c=${kpad}"><span>${esc(k.name)}</span><span class="tel">${aantalIn(kpad)}</span></a></li>`;
+  }).join("");
 
-  // Op kleine schermen start de categorielijst ingeklapt
-  const details = $("#cat-boom");
-  if (details && window.innerWidth <= 1100 && !huidig) details.open = false;
-
-  // Broodkruimel + titel
-  const delen = huidig ? huidig.split("/") : [];
+  const delen = pad ? pad.split("/") : [];
   const kruimels = delen.map((_, i) => {
-    const pad = delen.slice(0, i + 1).join("/");
-    return `<a href="producten.html?c=${pad}">${esc(perPad[pad]?.name || delen[i])}</a>`;
+    const p = delen.slice(0, i + 1).join("/");
+    return `<a href="producten.html?c=${p}">${esc(perPad[p].name)}</a>`;
   });
-  $("#broodkruimel").innerHTML = [`<a href="producten.html">Alle producten</a>`, ...kruimels].join(" › ");
-  $("#producten-titel").textContent = huidig ? perPad[huidig]?.name || "Producten" : "Alle producten";
+  $("#broodkruimel").innerHTML = [`<a href="producten.html">Producten</a>`, ...kruimels].join(" › ");
+  $("#producten-titel").textContent = node ? node.name : "Producten";
 
   const zoekveld = $("#zoek");
   zoekveld.value = zoekTekst;
-
   const perId = new Map(producten.map((p) => [p.id, p]));
 
   function render() {
     const termen = norm(zoekTekst).split(/\s+/).filter(Boolean);
-    const lijst = producten.filter(
-      (p) => inCategorie(p, huidig) && termen.every((t) => norm(p.naam).includes(t))
-    );
-    $("#producten-info").textContent = `${lijst.length} ${lijst.length === 1 ? "product" : "producten"}`;
+    const zoeken = termen.length > 0;
+    const toonProducten = zoeken || niveau === "producten";
+
+    $("#cat-tegels").hidden = zoeken || niveau !== "top";
+    $("#sub-lijst").hidden = zoeken || niveau !== "sub";
+    grid.hidden = !toonProducten;
+    $("#toon-meer").hidden = true;
+
+    if (!toonProducten) {
+      $("#producten-info").textContent = niveau === "top" ? "Kies een categorie." : "Kies een subcategorie.";
+      return;
+    }
+
+    const lijst = producten.filter((p) => inCategorie(p, pad) && termen.every((t) => norm(p.naam).includes(t)));
+    $("#producten-info").textContent = zoeken
+      ? `${lijst.length} ${lijst.length === 1 ? "resultaat" : "resultaten"} voor "${zoekTekst.trim()}"`
+      : `${lijst.length} ${lijst.length === 1 ? "product" : "producten"}`;
 
     grid.innerHTML = lijst.length
       ? lijst.slice(0, getoond).map((p) => `
@@ -378,7 +391,7 @@ async function initProducten() {
             <button type="button" class="knop kaart-knop">Toevoegen</button>
           </div>
         </div>`).join("")
-      : `<p class="factuur-leeg">Geen producten gevonden.</p>`;
+      : `<p class="factuur-leeg">${zoeken ? "Geen producten gevonden." : "In deze categorie staan nog geen producten."}</p>`;
 
     $("#toon-meer").hidden = lijst.length <= getoond;
   }
@@ -403,7 +416,7 @@ async function initProducten() {
     zoekTekst = zoekveld.value;
     getoond = CONFIG.perPagina;
     const nieuw = new URLSearchParams();
-    if (huidig) nieuw.set("c", huidig);
+    if (pad) nieuw.set("c", pad);
     if (zoekTekst) nieuw.set("q", zoekTekst);
     history.replaceState(null, "", location.pathname + (nieuw.toString() ? "?" + nieuw.toString().replace(/%2F/g, "/") : ""));
     render();
@@ -433,8 +446,7 @@ function factuurBericht(lijst, v) {
   ].join("\n");
 }
 
-// Velden voor het factuurformulier (op de factuurpagina én in de popup). p = unieke id-voorvoegsel.
-function factuurVelden(p, knopTekst = "Verstuur factuur") {
+function factuurVelden(p, knopTekst = "Verstuur offerte") {
   return `
     <div class="input"><label for="${p}-naam">Naam *</label><input type="text" id="${p}-naam" name="naam" required autocomplete="name"></div>
     <div class="input"><label for="${p}-bedrijf">Bedrijf</label><input type="text" id="${p}-bedrijf" name="bedrijf" autocomplete="organization"></div>
@@ -459,6 +471,7 @@ function botControle(form) {
   return "ok";
 }
 
+// Verstuurt via formEndpoint (indien ingesteld) of opent het e-mailprogramma (mailto:)
 async function stuurMail({ onderwerp, tekst, afzender, email, melding }) {
   if (CONFIG.formEndpoint) {
     try {
@@ -517,7 +530,7 @@ function koppelFactuurFormulier(form, opSucces) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const lijst = Factuur.lees();
-    if (!lijst.length) return melding("Je factuur is nog leeg. Voeg eerst producten toe.", "fout");
+    if (!lijst.length) return melding("Je offerte is nog leeg. Voeg eerst producten toe.", "fout");
 
     const check = botControle(form);
     if (check === "bot") return melding("Bedankt! Je bericht is verzonden.", "ok"); // bots krijgen niets te zien
@@ -552,8 +565,8 @@ function openVerzendModal() {
     <div id="verzend-modal" role="dialog" aria-modal="true" aria-labelledby="modal-titel">
       <div class="modal-box">
         <button type="button" class="modal-sluit" aria-label="Sluiten">✕</button>
-        <h1 id="modal-titel">Factuur verzenden</h1>
-        <p>Je verstuurt ${totaal} ${totaal === 1 ? "artikel" : "artikelen"}. Laat hieronder je gegevens en eventuele vragen achter, ik reageer met een prijs op maat.</p>
+        <h1 id="modal-titel">Offerte verzenden</h1>
+        <p>Je verstuurt ${totaal} ${totaal === 1 ? "artikel" : "artikelen"}. Laat hieronder je gegevens en eventuele vragen achter, Nathalie reageert met een prijs op maat.</p>
         <form id="modal-formulier" class="form-stijl">${factuurVelden("modal", "Verstuur factuur")}</form>
       </div>
     </div>`);
@@ -578,7 +591,7 @@ function openVerzendModal() {
 function factuurRijHTML(i) {
   return `
     <div class="factuur-rij" data-id="${esc(i.id)}">
-      <img src="${esc(i.afbeelding || CONFIG.placeholderAfbeelding)}" alt="">
+      <img src="${imgSrc(i.afbeelding)}" alt="">
       <div class="factuur-rij-naam">
         <div>${esc(i.naam)}</div>
         ${i.prijs != null ? `<div class="adv-product-prijs">Actieprijs ${euro(i.prijs)} per stuk</div>` : ""}
@@ -604,7 +617,7 @@ function initFactuurPagina() {
       : "";
     lijstEl.innerHTML = lijst.length
       ? lijst.map(factuurRijHTML).join("")
-      : `<p class="factuur-leeg">Je factuur is nog leeg.</p><a href="producten.html" class="knop">Bekijk de producten</a>`;
+      : `<p class="factuur-leeg">Je offerte is nog leeg.</p><a href="producten.html" class="knop">Bekijk de producten</a>`;
   };
   render();
   document.addEventListener("factuur:wijzig", render);
