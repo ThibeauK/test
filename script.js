@@ -12,14 +12,25 @@ const CONFIG = {
   formAccessKey: "",
 
   jsonCategorie: "json/categorie.json",
-  jsonProducten: "json/producten.json",
-  placeholderAfbeelding: "images/producten/DIP.jpg",
-  mapCategorieen: "images/categorie/",   
+  placeholderAfbeelding: "images/producten/geen-foto.svg",
+  mapCategorieen: "images/categorie/",
 
-  uitgelichtMax: 4,            
-  perPagina: 48,               
-  minSecondenFormulier: 3,     
-  maxMailtoLengte: 1900,      
+  // Producten en outlet komen uit een Google Sheet (aanbevolen). In Google Sheets:
+  // Bestand > Delen > Publiceren op internet > kies het tabblad (Outlet / Producten) en
+  // het formaat "Door komma's gescheiden waarden (.csv)" > Publiceren > kopieer de link.
+  // Laat een link leeg (of mislukt het laden) dan wordt het Excel-bestand hieronder gebruikt.
+  googleOutletCsv: "https://docs.google.com/spreadsheets/d/e/2PACX-1vSh2aCHQJ7WUFUbja3d8VIzyO3ol_rcHNiegajQMMpyjz9IoQswXLNLbq9dIDxHQg/pub?gid=1750846359&single=true&output=csv",
+  googleProductenCsv: "https://docs.google.com/spreadsheets/d/e/2PACX-1vSh2aCHQJ7WUFUbja3d8VIzyO3ol_rcHNiegajQMMpyjz9IoQswXLNLbq9dIDxHQg/pub?gid=1766378872&single=true&output=csv",
+  excelBestand: "json/catalogus.xlsx",   
+  mapOutlet: "images/producten/PROMO/",  
+  mapProducten: "images/producten/",     
+  sheetJsUrl: "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",  
+  btwTekst: "excl. btw",
+
+  uitgelichtMax: 4,
+  perPagina: 48,
+  minSecondenFormulier: 3,
+  maxMailtoLengte: 1900,
 };
 
 /* ---------- 2. Hulpfuncties ---------------------------------------------- */
@@ -30,6 +41,7 @@ const esc = (t) =>
 const euro = (n) => new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" }).format(n);
 const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const klem = (n) => Math.min(999, Math.max(1, parseInt(n, 10) || 1));
+const slug = (t) => norm(t).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
 async function haalJSON(pad) {
   const res = await fetch(pad);
@@ -130,7 +142,7 @@ function zijbalkItemHTML(i) {
       <div class="factuur-product-bio">
         <div>
           <div class="factuur-product-naam">${esc(i.naam)}</div>
-          ${i.prijs != null ? `<div class="factuur-product-prijs">${euro(i.prijs)}</div>` : ""}
+          ${i.prijs != null ? `<div class="factuur-product-prijs">${euro(i.prijs)} ${esc(CONFIG.btwTekst)}</div>` : ""}
           <div class="aantal-knoppen">
             <button type="button" data-actie="min" aria-label="Eén minder" ${i.aantal <= 1 ? "disabled" : ""}>−</button>
             <button type="button" data-actie="plus" aria-label="Eén meer">+</button>
@@ -260,27 +272,177 @@ function initNavHistory() {
     .join("");
 }
 
-/* ---------- 7. Producten ------------------------------------------------- */
-// encodeURI zorgt dat bestandsnamen met spaties of komma's werken
 const imgSrc = (pad) => esc(encodeURI(pad || CONFIG.placeholderAfbeelding));
 const afbeeldingVan = (p) => imgSrc(p.afbeelding);
 
+const isOutlet = (p) => (p.categorieen || []).includes("outlet");
+const prijsHTML = (p) =>
+  p.actie ? `<p class="adv-product-prijs">${euro(p.actie.prijs)} <br> ${esc(CONFIG.btwTekst)}</p>` : "";
+
+function parseCsv(tekst) {
+  const rijen = [];
+  let rij = [], veld = "", tussen = false;
+  tekst = tekst.replace(/^\uFEFF/, "");
+  for (let i = 0; i < tekst.length; i++) {
+    const c = tekst[i];
+    if (tussen) {
+      if (c === '"') { if (tekst[i + 1] === '"') { veld += '"'; i++; } else tussen = false; }
+      else veld += c;
+    } else if (c === '"') tussen = true;
+    else if (c === ",") { rij.push(veld); veld = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && tekst[i + 1] === "\n") i++;
+      rij.push(veld); rijen.push(rij); rij = []; veld = "";
+    } else veld += c;
+  }
+  if (veld !== "" || rij.length) { rij.push(veld); rijen.push(rij); }
+  return rijen;
+}
+
+function tabelUitCsv(tekst) {
+  if (/^\s*</.test(tekst)) throw new Error("Geen CSV ontvangen (is het tabblad gepubliceerd?)");
+  const [kop, ...rest] = parseCsv(tekst);
+  if (!kop) return [];
+  return rest
+    .filter((r) => r.some((v) => v.trim() !== ""))
+    .map((r) => Object.fromEntries(kop.map((k, i) => [k.trim(), r[i] ?? ""])));
+}
+
+function laadSheetJS() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((klaar, mislukt) => {
+    const s = document.createElement("script");
+    s.src = CONFIG.sheetJsUrl;
+    s.onload = klaar;
+    s.onerror = () => mislukt(new Error("SheetJS kon niet geladen worden"));
+    document.head.appendChild(s);
+  });
+}
+
+let excelBelofte;
+function laadExcelBestand() {
+  excelBelofte ??= (async () => {
+    await laadSheetJS();
+    const res = await fetch(CONFIG.excelBestand, { cache: "no-cache" });
+    if (!res.ok) throw new Error(`${CONFIG.excelBestand}: ${res.status}`);
+    return XLSX.read(await res.arrayBuffer(), { type: "array" });
+  })();
+  return excelBelofte;
+}
+
+// Probeert eerst de Google Sheet, daarna het tabblad uit het Excel-bestand
+async function laadTabel(googleUrl, blad) {
+  if (googleUrl) {
+    try {
+      const res = await fetch(googleUrl, { cache: "no-cache" });
+      if (!res.ok) throw new Error(`Google Sheet: ${res.status}`);
+      return tabelUitCsv(await res.text());
+    } catch (err) {
+      console.warn("Google Sheet niet bruikbaar, ik gebruik het Excel-bestand.", err);
+    }
+  }
+  const wb = await laadExcelBestand();
+  const ws = wb.Sheets[blad];
+  if (!ws) throw new Error(`Tabblad "${blad}" ontbreekt in ${CONFIG.excelBestand}`);
+  return XLSX.utils.sheet_to_json(ws, { defval: "" });
+}
+
+// --- Rijen omzetten naar producten ---
+// Kolomnamen worden soepel herkend: "Prijs (excl. btw)" en "prijs" tellen allebei als "prijs"
+const kolom = (rij, begin) => {
+  const sleutel = Object.keys(rij).find((k) => norm(k).replace(/[^a-z]/g, "").startsWith(begin));
+  return sleutel === undefined ? "" : rij[sleutel];
+};
+const isNee = (waarde) => /^(nee|no|n|0|false)$/i.test(String(waarde).trim());
+const fotoPad = (naam, map) => {
+  naam = String(naam).trim();
+  return naam ? (naam.includes("/") ? naam : map + naam) : "";
+};
+function leesPrijs(ruw) {
+  if (typeof ruw === "number") return ruw;
+  let tekst = String(ruw).replace(/[^\d,.-]/g, "");
+  if (tekst.includes(",")) tekst = tekst.replace(/\./g, "").replace(",", ".");
+  const prijs = parseFloat(tekst);
+  return Number.isFinite(prijs) ? prijs : null;
+}
+
+function rijNaarOutlet(rij) {
+  const naam = String(kolom(rij, "naam")).trim();
+  if (!naam || isNee(kolom(rij, "tonen"))) return null;
+  const prijs = leesPrijs(kolom(rij, "prijs"));
+  const product = {
+    id: "outlet-" + slug(naam),
+    naam,
+    categorieen: ["outlet"],
+    afbeelding: fotoPad(kolom(rij, "afbeelding"), CONFIG.mapOutlet),
+  };
+  if (prijs != null) product.actie = { prijs };
+  return product;
+}
+
+// zoekPad zet "Papierwaren > WC-papier > Kleine rollen" om naar het pad in categorie.json
+function rijenNaarProducten(rijen, zoekPad) {
+  const gebruikt = new Set();
+  const producten = [];
+  rijen.forEach((rij) => {
+    const naam = String(kolom(rij, "naam")).trim();
+    if (!naam || isNee(kolom(rij, "tonen"))) return;
+
+    const paden = [kolom(rij, "categorie"), kolom(rij, "extra")]
+      .map((t) => String(t).trim())
+      .filter(Boolean)
+      .map((t) => {
+        const pad = zoekPad(t);
+        if (!pad) console.warn(`Product "${naam}": categorie "${t}" niet gevonden in categorie.json`);
+        return pad;
+      })
+      .filter(Boolean);
+
+    let id = slug(naam) || "product";
+    for (let n = 2; gebruikt.has(id); n++) id = `${slug(naam)}-${n}`;
+    gebruikt.add(id);
+
+    producten.push({
+      id,
+      naam,
+      categorieen: [...new Set(paden)],
+      afbeelding: fotoPad(kolom(rij, "afbeelding"), CONFIG.mapProducten),
+    });
+  });
+  return producten;
+}
+
+let outletBelofte;
+function laadOutlet() {
+  outletBelofte ??= laadTabel(CONFIG.googleOutletCsv, "Outlet").then((rijen) => rijen.map(rijNaarOutlet).filter(Boolean));
+  return outletBelofte;
+}
+
+// "Producten in de kijker" op de homepage: de eerste rijen van het tabblad Outlet
 async function initUitgelicht() {
   const grid = $("#adv-producten");
   if (!grid) return;
   let producten;
   try {
-    producten = (await haalJSON(CONFIG.jsonProducten)).filter((p) => (p.categorieen || []).includes("outlet")).slice(0, CONFIG.uitgelichtMax);
+    producten = (await laadOutlet()).slice(0, CONFIG.uitgelichtMax);
   } catch {
     grid.innerHTML = `<p class="form-status fout">Producten konden niet geladen worden.</p>`;
     return;
   }
+  if (!producten.length) {
+    grid.innerHTML = `<p class="factuur-leeg">Binnenkort nieuwe aanbiedingen.</p>`;
+    return;
+  }
   grid.innerHTML = producten.map((p) => `
-    <div class="adv-product" role="button" tabindex="0" data-id="${esc(p.id)}" aria-label="Voeg ${esc(p.naam)} toe aan je offerte>
+    <div class="adv-product" role="button" tabindex="0" data-id="${esc(p.id)}" aria-label="Voeg ${esc(p.naam)} toe aan je offerte">
+      <div class="adv-img-kader">
       <img class="adv-product-img" src="${afbeeldingVan(p)}" alt="${esc(p.naam)}">
+      </div>
       <div class="adv-product-bio">
+        <div class="adv-product-naamprijs">
         <p class="adv-product-naam">${esc(p.naam)}</p>
-        ${p.actie ? `<p class="adv-product-prijs">${euro(p.actie.prijs)}</p>` : ""}
+        ${prijsHTML(p)}
+        </div>
         <p class="adv-product-voegtoe">+ Voeg toe aan offerte</p>
       </div>
     </div>`).join("");
@@ -301,12 +463,16 @@ async function initProducten() {
   const grid = $("#product-grid");
   if (!grid) return;
 
-  let categorieen, producten;
+  let categorieen, rijen, outlet;
   try {
-    [categorieen, producten] = await Promise.all([haalJSON(CONFIG.jsonCategorie), haalJSON(CONFIG.jsonProducten)]);
+    [categorieen, rijen, outlet] = await Promise.all([
+      haalJSON(CONFIG.jsonCategorie),
+      laadTabel(CONFIG.googleProductenCsv, "Producten"),
+      laadOutlet().catch(() => []),   // geen outlet-tabblad? dan toont de rest van de catalogus gewoon
+    ]);
   } catch {
     grid.hidden = false;
-    grid.innerHTML = `<p class="form-status fout">De producten konden niet geladen worden. Open de site via een lokale server (bv. "Live Server" in VS Code) en controleer of json/categorie.json en json/producten.json bestaan.</p>`;
+    grid.innerHTML = `<p class="form-status fout">De producten konden niet geladen worden. Controleer de Google Sheet-link in script.js of het bestand json/catalogus.xlsx, en open de site via een lokale server (bv. "Live Server" in VS Code).</p>`;
     return;
   }
 
@@ -325,7 +491,25 @@ async function initProducten() {
     });
   })(categorieen, "");
 
-  const node = perPad[gevraagd] || null;              
+  // "Liquides > Vloer" (namen) of "liquides/vloer" (ids) -> pad in categorie.json. Outlet kan hier niet.
+  const gelijk = (a, b) => norm(a).replace(/\s+/g, " ").trim() === norm(b).replace(/\s+/g, " ").trim();
+  const zoekPad = (tekst) => {
+    if (perPad[tekst] && tekst !== "outlet") return tekst;
+    let nodes = categorieen;
+    let pad = "";
+    for (const deel of tekst.split(/\s*[>›]\s*/)) {
+      const n = nodes.find((x) => gelijk(x.name, deel) || x.id === deel.trim());
+      if (!n) return null;
+      pad = pad ? `${pad}/${n.id}` : n.id;
+      nodes = n.children || [];
+    }
+    return pad === "outlet" ? null : pad;
+  };
+
+  // Outlet-producten komen uit het tabblad Outlet, de rest uit het tabblad Producten
+  const producten = [...outlet, ...rijenNaarProducten(rijen, zoekPad)];
+
+  const node = perPad[gevraagd] || null;
   const pad = node ? gevraagd : "";
   const kinderen = node ? node.children || [] : categorieen;
   const niveau = !node ? "top" : kinderen.length ? "sub" : "producten";
@@ -384,7 +568,7 @@ async function initProducten() {
           <img class="adv-product-img" src="${afbeeldingVan(p)}" alt="${esc(p.naam)}" loading="lazy">
           <div class="adv-product-bio">
             <p class="adv-product-naam">${esc(p.naam)}</p>
-            ${p.actie ? `<p class="adv-product-prijs">Actie: ${euro(p.actie.prijs)}</p>` : ""}
+            ${prijsHTML(p)}
           </div>
           <div class="kaart-actie">
             <input type="number" class="kaart-aantal" min="1" max="999" value="1" aria-label="Aantal ${esc(p.naam)}">
@@ -434,7 +618,7 @@ function contactBlok(v) {
 
 function factuurBericht(lijst, v) {
   const regels = lijst.map(
-    (i) => `- ${i.aantal}x ${i.naam}${i.prijs != null ? ` (actieprijs ${euro(i.prijs)} per stuk)` : ""}`
+    (i) => `- ${i.aantal}x ${i.naam}${i.prijs != null ? ` (actieprijs ${euro(i.prijs)} per stuk ${CONFIG.btwTekst})` : ""}`
   );
   return [
     "Beste Nathalie,", "",
@@ -558,7 +742,7 @@ function koppelFactuurFormulier(form, opSucces) {
 
 function openVerzendModal() {
   const totaal = Factuur.totaal();
-  if (!totaal) return toast("Voeg eerst producten toe aan je factuur.");
+  if (!totaal) return toast("Voeg eerst producten toe aan je offerte.");
   if ($("#verzend-modal")) return;
 
   document.body.insertAdjacentHTML("beforeend", `
@@ -567,7 +751,7 @@ function openVerzendModal() {
         <button type="button" class="modal-sluit" aria-label="Sluiten">✕</button>
         <h1 id="modal-titel">Offerte verzenden</h1>
         <p>Je verstuurt ${totaal} ${totaal === 1 ? "artikel" : "artikelen"}. Laat hieronder je gegevens en eventuele vragen achter, Nathalie reageert met een prijs op maat.</p>
-        <form id="modal-formulier" class="form-stijl">${factuurVelden("modal", "Verstuur factuur")}</form>
+        <form id="modal-formulier" class="form-stijl">${factuurVelden("modal", "Verstuur offerte")}</form>
       </div>
     </div>`);
 
@@ -584,7 +768,7 @@ function openVerzendModal() {
   modal.addEventListener("click", (e) => { if (e.target === modal) sluit(); });
   $(".modal-sluit", modal).addEventListener("click", sluit);
 
-  koppelFactuurFormulier($("#modal-formulier"), () => { sluit(); toast("Bedankt! Je factuur is verzonden."); });
+  koppelFactuurFormulier($("#modal-formulier"), () => { sluit(); toast("Bedankt! Je offerte is verzonden."); });
   $("#modal-naam").focus();
 }
 
@@ -594,7 +778,7 @@ function factuurRijHTML(i) {
       <img src="${imgSrc(i.afbeelding)}" alt="">
       <div class="factuur-rij-naam">
         <div>${esc(i.naam)}</div>
-        ${i.prijs != null ? `<div class="adv-product-prijs">Actieprijs ${euro(i.prijs)} per stuk</div>` : ""}
+        ${i.prijs != null ? `<div class="adv-product-prijs">Actieprijs ${euro(i.prijs)} per stuk ${esc(CONFIG.btwTekst)}</div>` : ""}
       </div>
       <div class="aantal-regel">
         <button type="button" data-actie="min" aria-label="Eén minder" ${i.aantal <= 1 ? "disabled" : ""}>−</button>
